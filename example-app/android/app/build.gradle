@@ -1,12 +1,18 @@
 apply plugin: 'com.android.application'
 
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
 android {
     namespace "com.example.plugin"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "com.example.plugin"
         minSdkVersion rootProject.ext.minSdkVersion
-        targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -18,22 +24,18 @@ android {
     }
     buildTypes {
         release {
+            // Off: this app is a test bench, never shipped, and R8 would need
+            // keep rules for every class the plugin probes by name.
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
     compileOptions {
-        // Required by capacitor-pipe: the extractors use java.time,
-        // which needs desugaring below API 26.
+        // Required by capacitor-pipe, whose AAR metadata asks for it: the
+        // extractors use Java library APIs newer than the app's floor.
         coreLibraryDesugaringEnabled true
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11
-    }
-}
-
-repositories {
-    flatDir{
-        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
 }
 
@@ -46,7 +48,6 @@ dependencies {
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
-    implementation project(':capacitor-cordova-android-plugins')
 
     /*
      * capacitor-pipe declares Media3 and Compose as compileOnly, so the player
@@ -54,25 +55,26 @@ dependencies {
      * app omits this block and ships neither.
      */
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
-    implementation platform("androidx.compose:compose-bom:2026.06.01")
+    implementation platform("androidx.compose:compose-bom:2026.09.00")
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.foundation:foundation'
-    implementation 'androidx.compose.material:material-icons-extended'
     implementation 'androidx.compose.material3:material3'
-    implementation 'androidx.activity:activity-compose:1.12.4'
+    implementation 'androidx.activity:activity-compose:1.13.0'
     implementation 'androidx.dynamicanimation:dynamicanimation:1.1.0'
-    implementation 'androidx.media3:media3-exoplayer:1.9.0'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
     // Format modules are loaded reflectively by DefaultMediaSourceFactory, so
     // leaving them out fails at playback rather than at build: HLS for live
     // streams, DASH for the SABR manifests the extractor synthesises.
-    implementation 'androidx.media3:media3-exoplayer-hls:1.9.0'
-    implementation 'androidx.media3:media3-exoplayer-dash:1.9.0'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.11.1'
     // Required by the player: it sizes the video with resizeWithContentScale.
-    implementation 'androidx.media3:media3-ui-compose:1.9.0'
+    implementation 'androidx.media3:media3-ui-compose:1.11.1'
     // Picture-in-Picture. Needs activity >= 1.13.0, where ComponentActivity
     // implements PictureInPictureProvider — core-pip's constructor takes one.
+    // core-pip must be the version the plugin compiles against (CLAUDE.md
+    // Gotcha 19): alpha03 changed the constructor.
     implementation 'androidx.window:window:1.5.1'
-    implementation 'androidx.core:core-pip:1.0.0-alpha02'
+    implementation 'androidx.core:core-pip:1.0.0-alpha04'
     implementation 'androidx.activity:activity:1.13.0'
 }
 
