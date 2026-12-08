@@ -287,8 +287,9 @@ export interface PlayerConfig {
    * `onUserLeaveHint` through `ComponentActivity` on Android 8–11 and
    * auto-enter on 12+, so there is nothing version-specific for you to write.
    *
-   * Pin `core-pip` to `1.0.0-alpha02`. alpha03 requires AGP 9.1.0, which
-   * Capacitor 8 apps do not ship — see docs/PLAYER.md.
+   * Use `core-pip` `1.0.0-alpha04`, the version this plugin is compiled
+   * against: alpha03 changed the constructor, so an older one fails at
+   * runtime — see docs/PLAYER.md.
    */
   pip?: boolean;
   /**

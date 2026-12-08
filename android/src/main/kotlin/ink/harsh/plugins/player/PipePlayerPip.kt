@@ -90,12 +90,13 @@ internal class PipePlayerPip(
     private val executor = ContextCompat.getMainExecutor(activity)
 
     /*
-     * One-arg constructor: alpha02 takes just the provider. alpha03 added an
-     * Executor parameter, which is why the version below is pinned rather than
-     * tracked — see the note in android/build.gradle.
+     * The executor is where `commit()` applies staged params to the Activity.
+     * Main, because `setPictureInPictureParams` is an Activity call, and one
+     * queue keeps a released player's last commit ahead of the next one's.
      */
     private val impl = VideoPlaybackPictureInPicture(
         activity as PictureInPictureProvider,
+        executor,
     ).also { pip ->
         pip.addOnPictureInPictureEventListener(executor, this)
     }
@@ -148,7 +149,10 @@ internal class PipePlayerPip(
                 else -> R.drawable.pipe_ic_play
             },
         )
-        runCatching { impl.setActions(listOf(RemoteAction(icon, label, label, pending))) }
+        runCatching {
+            impl.setActions(listOf(RemoteAction(icon, label, label, pending)))
+            impl.commit()
+        }
             .onFailure { Log.w(TAG, "could not set pip actions: ${it.message}") }
     }
 
@@ -161,22 +165,24 @@ internal class PipePlayerPip(
      */
     fun setPlayerView(view: View) {
         impl.setPlayerView(view)
+        impl.commit()
     }
 
     /**
-     * Fluent setters that apply as they are called.
-     *
-     * Note for whoever bumps the version: alpha03 introduced an explicit
-     * `commit()`, and without it the setters only stage the change. Moving the
-     * pin forward means adding that call, not just changing a number.
+     * **Every setter here is followed by `commit()`.** From alpha03 the fluent
+     * setters only stage a change; `commit()` builds the params and applies
+     * them on [executor]. A setter without it compiles, runs and does nothing.
+     * Only the library's own bounds tracking commits by itself.
      */
     fun setEnabled(enabled: Boolean, aspect: Float) {
         impl.setEnabled(enabled)
         impl.setAspectRatio(aspectRatio(aspect))
+        impl.commit()
     }
 
     fun setAspectRatio(aspect: Float) {
         impl.setAspectRatio(aspectRatio(aspect))
+        impl.commit()
     }
 
     /**
@@ -225,12 +231,15 @@ internal class PipePlayerPip(
          * Disarm auto-enter BEFORE closing. `setEnabled(true)` pushed params to
          * `Activity.setPictureInPictureParams`, which is sticky for the
          * Activity's lifetime — and the library's own `close()` only releases
-         * its bounds tracker, never the params (verified against alpha02's
-         * bytecode). Without this line, releasing the player left auto-enter
-         * armed on the Activity, and swiping home turned the whole app — a web
-         * page, no video anywhere — into a PiP window.
+         * its bounds tracker, never the params (verified against alpha02's and
+         * alpha04's bytecode). Without this line, releasing the player left
+         * auto-enter armed on the Activity, and swiping home turned the whole
+         * app — a web page, no video anywhere — into a PiP window.
          */
-        runCatching { impl.setEnabled(false) }
+        runCatching {
+            impl.setEnabled(false)
+            impl.commit()
+        }
         runCatching { activity.unregisterReceiver(receiver) }
         impl.removeOnPictureInPictureEventListener(this)
         impl.close()

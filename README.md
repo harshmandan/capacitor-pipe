@@ -15,7 +15,7 @@ npm install capacitor-pipe
 npx cap sync
 ```
 
-Requires Capacitor 8 (minSdk 24, compileSdk 36, JDK 21).
+Requires Capacitor 9 (minSdk 26, compileSdk 37, AGP 9.4, JDK 21).
 
 ## Extraction
 

@@ -121,16 +121,16 @@ row, then the check.
 
 These have all cost real debugging time. Read before touching the build.
 
-### 1. Do not "just bump AGP" to fix bytecode errors
+### 1. Our AGP does not dex our jars — the app's does
 
 PipePipeExtractor pins `JavaLanguageVersion.of(25)` and JitPack builds it on
-openjdk25, producing **class-file major 69**. AGP 8 / D8 refuses to dex that.
+openjdk25, producing **class-file major 69**, which AGP 8's D8 refuses to dex.
 
-The tempting fix — bump our AGP to 9 like PipePipe does — is wrong here. A
-Capacitor plugin's Android module and its jars are dexed by the **consuming
-app's** AGP, not ours. Shipping major 69 would make AGP 9 a hard requirement for
-every app that installs this plugin, and Capacitor 8 apps ship AGP 8.13.0.
-Bumping our own AGP changes only our local `verify:android`.
+Raising our own AGP never fixes that. A Capacitor plugin's Android module and
+its jars are dexed by the **consuming app's** AGP, so the bytecode level we
+ship is a requirement on every app that installs the plugin. Bumping our AGP
+changes only our local `verify:android`, which is on AGP 9 because Capacitor 9
+is.
 
 Instead `tools/force-java17.init.gradle` overrides the toolchain to 17, applied
 via `-I` so the submodule stays pristine. This costs nothing: the source uses no
@@ -199,15 +199,25 @@ generify it.
 | protobuf   | `protobuf-java` (full)       | `protobuf-javalite` | Collide on `com.google.protobuf.*`, not co-installable. NewPipe's is bundled + relocated.                                                                                                                                                           |
 | nanojson   | commit `1d9e1aea`            | commit `e9d656dd`   | Same artifact, different pins. NewPipe's is bundled + relocated.                                                                                                                                                                                    |
 | jsoup      | 1.22.2                       | 1.22.2              | Identical — shared, not bundled. Declared at 1.23.2, a minor past what both compile against.                                                                                                                                                        |
-| rhino      | not used                     | 1.8.1               | NewPipe only. **Stay on 1.8.1** — 1.9.0 requires minSdk 26.                                                                                                                                                                                         |
-| okhttp     | **5.4.0, in its public API** | test-only           | PipePipe leaks okhttp into the `Downloader` contract: `CancellableCall(okhttp3.Call)`. Our PipePipe `Downloader` must return okhttp-backed calls, and the version must match what the extractor was compiled against. NewPipe has no such coupling. 5.5.0 is out of reach anyway: its `okhttp-android` AAR needs compileSdk 37. |
+| rhino      | not used                     | 1.8.1               | NewPipe only. Declared at NewPipe's 1.8.1. (1.9.0 needed minSdk 26, which Capacitor 9 now meets — a bump is possible, but untested.)                                                                                                               |
+| okhttp     | **5.4.0, in its public API** | test-only           | PipePipe leaks okhttp into the `Downloader` contract: `CancellableCall(okhttp3.Call)`. Our PipePipe `Downloader` must return okhttp-backed calls, and the version must match what the extractor was compiled against. NewPipe has no such coupling. Move it when PipePipe does, not before. |
 | wire       | 6.4.1, used                  | —                   | Needed at runtime (18 references). Must declare `wire-runtime` — at 7.1.0; PipePipe's generated code is from 6.4.1, and 7.0's one runtime change is spec-correct merging of repeated embedded messages.                                             |
 
-### 4. Capacitor 8 build requirements
+### 4. Capacitor 9 build requirements
 
-minSdk 24, compileSdk 36, targetSdk 36, AGP 8.13.0, Gradle 8.14.3, Kotlin
-2.3.21. Capacitor **8.5 is iOS-only** (UIScene lifecycle) — no Android impact
-here, and this plugin has no iOS side at all.
+minSdk 26, compileSdk 37, AGP 9.4.1, Gradle 9.8.2, Kotlin 2.4.21, JDK 21. No
+`targetSdk` in a library's `defaultConfig`.
+
+AGP 9 compiles Kotlin itself: **never apply `org.jetbrains.kotlin.android`**
+(a duplicate-plugin failure), and set the JVM target in a top-level
+`kotlin { compilerOptions { … } }` — `android.kotlinOptions` is gone. The
+`kotlin-gradle-plugin` classpath line stays; it only picks the Kotlin version.
+Variable lookups call `rootProject.hasProperty(...)`: Gradle 9 deprecates
+finding the app's `variables.gradle` values through the plugin's own project.
+`proguard-android.txt` no longer exists; it is `proguard-android-optimize.txt`.
+
+Compose is held at **bom 2026.09.00 (Compose 1.12)**. 1.13 needs compileSdk
+37.1, a minor SDK level Capacitor 9 does not compile against.
 
 ### 5. PipePipe's YouTube path depends on a remote service
 
@@ -433,26 +443,30 @@ turned clockwise from natural, while the `ActivityInfo` constants name where the
 **content** ends up. A device at 90° wants `REVERSE_LANDSCAPE`, at 270°
 `LANDSCAPE`.
 
-### 19. core-pip is pinned to alpha02, and the pin is load-bearing
+### 19. core-pip's setters stage; `commit()` applies
 
 Picture-in-Picture uses `androidx.core:core-pip`, not the platform API. The
 hand-rolled version entered PiP and then rendered the host's web page: on
 Android 17 the mode-change callback it waited on never arrives, because the
 Activity-recreation defaults changed.
 
-**Do not bump it to alpha03.** Its AAR metadata declares `minCompileSdk=37` and
-`minAndroidGradlePluginVersion=9.1.0`, and AGP enforces both — a hard build
-failure, not a warning. That is exactly the AGP 9 requirement Gotcha 1 exists to
-keep off consumers. alpha01/alpha02 declare 36 and 8.9.1, which our build meets.
+We compile against **alpha04**. From alpha03 the fluent setters
+(`setEnabled`, `setAspectRatio`, `setActions`, `setPlayerView`) only stage a
+change; `commit()` builds the params and applies them on the `Executor` the
+constructor now takes. A setter without `commit()` compiles, runs and does
+nothing — which, in `close()`, would leave auto-enter armed on the Activity.
+Only the library's own view-bounds tracking commits by itself. Every call site
+in `PipePlayerPip` commits; keep it that way.
 
-The API also moved between those two releases, so a bump is not a version-number
-change: alpha03 added an `Executor` constructor parameter and an explicit
-`commit()`, without which the fluent setters only stage changes.
+The constructor change makes the version a runtime contract: an app that ships
+alpha01/02 against this build gets `NoSuchMethodError` when the player arms
+PiP. alpha03+ declares `minCompileSdk=37` and AGP 9.1.0, which Capacitor 9 apps
+meet.
 
-`core-pip` needs `androidx.core:1.18.0`, declared at _runtime_ scope, so it is
-absent from the compile classpath. Capacitor's graph settles on 1.15.0 and AGP's
-consistent resolution then refuses 1.18.0 — hence the `resolutionStrategy.force`
-applied to compile classpaths only in `android/build.gradle`.
+`core-pip` declares `androidx.core` at _runtime_ scope, so it is absent from
+our compile classpath and is named `compileOnly` in `android/build.gradle`.
+Capacitor ships androidx.core 1.19.1, above core-pip's 1.18.0 floor, so no
+`resolutionStrategy.force` is needed.
 
 ### 20. A window does not always start at screen 0,0
 

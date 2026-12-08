@@ -1,21 +1,21 @@
 ext {
-    junitVersion = project.hasProperty('junitVersion') ? rootProject.ext.junitVersion : '4.13.2'
-    androidxAppCompatVersion = project.hasProperty('androidxAppCompatVersion') ? rootProject.ext.androidxAppCompatVersion : '1.8.0'
-    androidxJunitVersion = project.hasProperty('androidxJunitVersion') ? rootProject.ext.androidxJunitVersion : '1.3.0'
-    androidxEspressoCoreVersion = project.hasProperty('androidxEspressoCoreVersion') ? rootProject.ext.androidxEspressoCoreVersion : '3.7.0'
+    junitVersion = rootProject.hasProperty('junitVersion') ? rootProject.ext.junitVersion : '4.13.2'
+    androidxAppCompatVersion = rootProject.hasProperty('androidxAppCompatVersion') ? rootProject.ext.androidxAppCompatVersion : '1.8.0'
+    androidxJunitVersion = rootProject.hasProperty('androidxJunitVersion') ? rootProject.ext.androidxJunitVersion : '1.3.0'
+    androidxEspressoCoreVersion = rootProject.hasProperty('androidxEspressoCoreVersion') ? rootProject.ext.androidxEspressoCoreVersion : '3.7.0'
 
     // Kept in sync with the extractor submodules. See CLAUDE.md "Gotchas".
     jsoupVersion = '1.23.2'
     protobufVersion = '4.36.2'
     wireVersion = '7.1.0'
-    rhinoVersion = '1.8.1'          // 1.9.0 requires minSdk 26 — do not bump
+    rhinoVersion = '1.8.1'          // NewPipe's pin — see CLAUDE.md Gotcha 3
     okhttpVersion = '5.4.0'         // must match PipePipeExtractor — it leaks okhttp3.Call
     media3Version = '1.11.1'
-    composeBomVersion = '2026.06.01'
+    composeBomVersion = '2026.09.00'
     windowVersion = '1.5.1'
-    corePipVersion = '1.0.0-alpha02'
-    // core-pip needs this; Capacitor's graph otherwise settles on 1.15.0.
-    corePipCoreVersion = '1.18.0'
+    corePipVersion = '1.0.0-alpha04'
+    // core-pip needs 1.18.0+, at runtime scope only; Capacitor 9 ships 1.19.1.
+    corePipCoreVersion = '1.19.1'
 }
 
 buildscript {
@@ -24,12 +24,13 @@ buildscript {
      * buildscript{} before the project's ext, so a version defined up there is
      * not visible to these classpath dependencies.
      *
-     * Capacitor 8's baseline. Consuming apps already require this, so the stdlib
-     * we pull in is one they almost certainly ship anyway.
+     * Only for building this module on its own. Inside an app, the app's
+     * buildscript classpath decides the Kotlin and AGP versions, and this
+     * module compiles with whatever it put there.
      */
-    ext.kotlinVersion = project.hasProperty('kotlinVersion')
-        ? project.property('kotlinVersion')
-        : '2.3.21'
+    ext.kotlinVersion = rootProject.hasProperty('kotlinVersion')
+        ? rootProject.property('kotlinVersion')
+        : '2.4.21'
 
     repositories {
         google()
@@ -37,10 +38,12 @@ buildscript {
         maven { url = 'https://jitpack.io' }
     }
     dependencies {
-        // Capacitor 8 baseline. Do NOT raise this to AGP 9 to accommodate
-        // PipePipeExtractor's JDK 25 toolchain — see CLAUDE.md, Gotcha 1.
-        classpath 'com.android.tools.build:gradle:8.13.0'
+        // Capacitor 9's baseline. See CLAUDE.md, Gotcha 4.
+        classpath 'com.android.tools.build:gradle:9.4.1'
         /*
+         * AGP 9 compiles Kotlin itself, so no `kotlin-android` plugin is
+         * applied below; this classpath entry only sets which Kotlin it uses.
+         *
          * Kotlin is here for one reason: the BotGuard PO token minter is ported
          * from PipePipeClient, where the attestation bootstrap and minter are
          * Kotlin. That code scrapes YouTube's home HTML and needs re-syncing
@@ -55,15 +58,13 @@ buildscript {
 }
 
 apply plugin: 'com.android.library'
-apply plugin: 'org.jetbrains.kotlin.android'
 apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 
 android {
     namespace = "ink.harsh.plugins.pipe"
-    compileSdk project.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36
+    compileSdk rootProject.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 37
     defaultConfig {
-        minSdkVersion project.hasProperty('minSdkVersion') ? rootProject.ext.minSdkVersion : 24
-        targetSdkVersion project.hasProperty('targetSdkVersion') ? rootProject.ext.targetSdkVersion : 36
+        minSdkVersion rootProject.hasProperty('minSdkVersion') ? rootProject.ext.minSdkVersion : 26
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -72,24 +73,21 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
     lint {
         abortOnError = false
     }
     compileOptions {
-        // Capacitor 8 compiles capacitor-android at Java 21, so the whole build
+        // Capacitor compiles capacitor-android at Java 21, so the whole build
         // needs a JDK 21+. Our own source level must match or the module cannot
         // sit in the same build. Note this is independent of the extractor jars,
         // which stay at Java 17 bytecode — a 21 build consumes 17 classes fine.
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
-        // The extractors use java.time and other desugarable APIs below API 26.
+        // The extractors use desugarable APIs newer than API 26.
         coreLibraryDesugaringEnabled = true
-    }
-    kotlinOptions {
-        jvmTarget = '21'
     }
     buildFeatures {
         compose = true
@@ -104,26 +102,16 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+    }
+}
+
 repositories {
     google()
     mavenCentral()
     maven { url = 'https://jitpack.io' }
-}
-
-/*
- * AGP keeps the compile and runtime classpaths on matching versions
- * ("consistent resolution"), and a compileOnly dependency is by definition
- * absent from runtime — so the runtime graph pinned androidx.core to Capacitor's
- * 1.15.0 and then refused the 1.18.0 core-pip needs at compile time.
- *
- * Raising it on the COMPILE classpath only keeps the published artifact honest:
- * we compile against the API core-pip requires without forcing an androidx.core
- * upgrade onto consumers who never take the PiP dependency.
- */
-configurations.configureEach {
-    if (name.toLowerCase().endsWith('compileclasspath')) {
-        resolutionStrategy.force "androidx.core:core:$corePipCoreVersion"
-    }
 }
 
 dependencies {
@@ -145,7 +133,7 @@ dependencies {
     //noinspection GradleDependency
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     // Required by the ported BotGuard WebView runtime.
-    implementation 'androidx.webkit:webkit:1.17.1'
+    implementation 'androidx.webkit:webkit:1.18.0'
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 
     // --- Shared by both engines (identical version in both forks) ---
@@ -227,13 +215,13 @@ dependencies {
      * never arrives on Android 17. core-pip owns that problem, plus the
      * auto-enter/onUserLeaveHint version fork and sourceRectHint tracking.
      *
-     * Alpha, and pinned deliberately — the API is not frozen, and the published
-     * guide already lags the artifact (docs say alpha02, latest is alpha03).
-     * compileOnly like everything else the player needs, so the alpha never
+     * Alpha, and pinned deliberately — the API is not frozen; alpha03 changed
+     * how params are applied (CLAUDE.md Gotcha 19). compileOnly like everything else the player needs, so the alpha never
      * reaches an app that did not ask for PiP; getPlayerStatus reports whether
      * it is actually on the classpath.
      *
-     * minSdk 23, below ours. PiP itself is API 26+ on handhelds regardless.
+     * minSdk 23, below ours. Needs compileSdk 37 and AGP 9.1, which Capacitor 9
+     * apps already have.
      */
     /*
      * Window metrics, replacing a hand-written Build.VERSION fork.
@@ -252,8 +240,9 @@ dependencies {
     /*
      * core-pip declares this at RUNTIME scope, so it is absent from the compile
      * classpath and `PictureInPictureProvider` / `PictureInPictureParamsCompat`
-     * do not resolve without naming it here. Capacitor drags in an older
-     * androidx.core, which is why it has to be pinned rather than inherited.
+     * do not resolve without naming it here. Capacitor's own androidx.core is
+     * an `implementation` dependency of capacitor-android, so it does not reach
+     * this module's compile classpath either.
      */
     compileOnly "androidx.core:core:$corePipCoreVersion"
 
@@ -279,14 +268,14 @@ dependencies {
     // a sheet needs real drag-to-dismiss, scrim and predictive-back behaviour —
     // reimplementing that badly is worse than taking the dependency.
     compileOnly 'androidx.compose.material3:material3'
-    compileOnly 'androidx.activity:activity-compose:1.12.4'
+    compileOnly 'androidx.activity:activity-compose:1.13.0'
     compileOnly 'androidx.dynamicanimation:dynamicanimation:1.1.0'
 
     androidTestImplementation platform("androidx.compose:compose-bom:$composeBomVersion")
     androidTestImplementation 'androidx.compose.ui:ui'
     androidTestImplementation 'androidx.compose.foundation:foundation'
     androidTestImplementation 'androidx.compose.material3:material3'
-    androidTestImplementation 'androidx.activity:activity-compose:1.12.4'
+    androidTestImplementation 'androidx.activity:activity-compose:1.13.0'
     androidTestImplementation 'androidx.dynamicanimation:dynamicanimation:1.1.0'
 
     testImplementation "junit:junit:$junitVersion"

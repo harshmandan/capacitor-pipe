@@ -386,12 +386,13 @@ contract both must satisfy.
 | protobuf | `protobuf-java` (full) | `protobuf-javalite` | NewPipe's bundled + relocated |
 | nanojson | commit `1d9e1aea` | commit `e9d656dd` | NewPipe's bundled + relocated |
 | jsoup | 1.22.2 | 1.22.2 | shared, not bundled; declared at 1.23.2 |
-| rhino | not used | 1.8.1 | declared normally; **stay on 1.8.1**, 1.9.0 needs minSdk 26 |
+| rhino | not used | 1.8.1 | declared normally, at NewPipe's 1.8.1 |
 | wire | 6.4.1, used | not used | `wire-runtime` declared, at 7.1.0 |
-| okhttp | 5.4.0, **in its public API** | test-only | pinned to 5.4.0; 5.5.0 also needs compileSdk 37 |
+| okhttp | 5.4.0, **in its public API** | test-only | pinned to 5.4.0, PipePipe's version |
 
 The toolchain override is forced for *different reasons*: PipePipe's 25 produces
-class-file 69 that AGP 8 / D8 rejects; NewPipe's 11 simply is not installed.
+class-file 69, which would make the consuming app's D8 the judge (see CLAUDE.md Gotcha 1);
+NewPipe's 11 simply is not installed.
 
 - `tools/force-java17.init.gradle` — applied to both
 - `scripts/build-extractors.sh` — different task lists per fork
