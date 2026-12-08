@@ -56,6 +56,75 @@ Videos used in the observations below:
 
 ---
 
+## 2026-10-14 · NewPipe's update drops the muxed file on ordinary videos too; a PO token cannot help
+
+**Measured** on the `Pixel_9_API_34` emulator through the example app's WebView
+over CDP, `engines: ["newpipe"]`, the same video and the same hour, one
+extraction per build:
+
+```
+iUtnZpzkbG8  newpipe f9e6bb8 (pin) | muxed 360p (progressive, range 206) | video-only 12 | audio 5
+iUtnZpzkbG8  newpipe 8443c91 (dev) | muxed none                          | video-only 12 | audio 5   ← 360p video-only URL: range 206
+jNQXAC9IVRw  newpipe 8443c91 (dev) | muxed none                          | video-only 5  | audio 5
+```
+
+So the update still plays ordinary videos from separate video and audio streams,
+but the single muxed file is gone everywhere, not only on the SABR-only lecture
+from 2026-09-18. That file is what a downloader wants, and the reason NewPipe is
+here (2026-09-18 entries below).
+
+**A PO token is not the fix, by reading the code.** The NewPipe *app* mints
+WEB-client PO tokens in a WebView and installs them with
+`YoutubeStreamExtractor.setPoTokenProvider`, which made it look like the missing
+piece. But since `9ed62db` that method's body is `// Nothing to do for now`; its
+javadoc says no client the extractor uses supports PO tokens "until SABR support
+is added". Streams come only from the VISIONOS client, and the WEB request is
+metadata only. That holds at the commit the app pins (`3313901`) too, so the
+app's minting currently has no effect. No device run was made for this; the code
+rules it out.
+
+**Decided.** The NewPipe pin stays at `f9e6bb8`. Re-check when NewPipe adds SABR
+or another client that serves muxed formats: then `setPoTokenProvider` stops
+being a no-op, and our WebView minter (`PipeBotGuardMinter`) could feed it.
+
+The lecture video from 2026-09-18 is still not recorded by id anywhere in this
+repo or tutorgrow, so it was not re-measured. Next time it is found, write its
+id into the table at the top.
+
+## 2026-10-14 · PipePipe v5.4.0: `tv_samsung` is bot-checked, `visionos` still works
+
+**Measured** on the `Pixel_9_API_34` emulator with `PlayerClientProbeTest`,
+which calls PipePipe `4835a08` directly with one client per pass. That bypasses
+`PipePipeEngine`'s two-pass fallback, and each URL is checked with a 1 KB range
+request. Two runs, one with each client first, gave the same answer:
+
+```
+             tv_samsung                                         | visionos
+jNQXAC9IVRw  AntiBotException "Sign in to confirm you're not a bot" | video-only 5  (≤360p)  audio 5 | url 206
+aqz-KE-bpKQ  AntiBotException                                       | video-only 14 (≤2160p) audio 5 | url 206
+iUtnZpzkbG8  AntiBotException                                       | video-only 12 (≤1080p) audio 5 | url 206
+94ae6Lq4oZk  AntiBotException                                       | video-only 13 (≤1440p) audio 5 | url 206
+sJtBOUR4L30  AntiBotException                                       | video-only 12 (≤1080p) audio 5 | url 206
+```
+
+Neither client returned a muxed stream or any SABR stream. `visionos` answering
+right after each `tv_samsung` failure rules out the address being blocked. That
+was about 20 player requests in all, more than the handful this file asks for,
+so the next re-measure should use one video.
+
+**Why it matters.** Upstream `555143dc` (2026-10-13) added `tv_samsung` and made
+it the default (`NewPipe.youtubePlayerClient`); unknown values fall back to it
+too. Its request carries no PO token and no visitor data, so the bot check is
+YouTube refusing that client from here, not a step our wrapper skipped. Live
+streams were not measured. Upstream sends TV clients to MWEB HLS for live.
+
+**Decided.** Keep pinning `visionos` as `PipePipeEngine`'s pass 1. A consumer
+that called PipePipe without setting a client would now get the bot check.
+`check-divergences.sh` asserts the upstream default literal, so the next time it
+moves, the update goes red and this gets measured again.
+
+**NewPipe held.** Measured the same day; see the entry above.
+
 ## 2026-09-18 · NewPipe dev `ab984a8` loses that file; the pins stay
 
 **Measured** the same day, same video, same emulator, after
@@ -183,6 +252,16 @@ adaptation inside a session and there cannot be one without driving the protocol
 to switch formats mid-stream (PipePipeClient does this with a pending-segment
 exception and a retry policy — see `reference/PipePipeClient`,
 `SabrLoadErrorHandlingPolicy`). So:
+
+> **Corrected 2026-10-14.** The parenthesis above is wrong. PipePipeClient
+> (dev `7fbda5e`) does not switch SABR formats mid-stream: its manifest holds
+> `Collections.singletonList(preferredVideo)`, and its quality menu saves the
+> position, rebuilds the media source and opens a new session — the same model
+> as ours. `SabrSegmentPendingException` with `SabrLoadErrorHandlingPolicy`
+> handles audio and video asking at the same moment (one waits, retried every
+> 100 ms), not format changes. The limit is also ours, not the protocol's:
+> every `YoutubeSabrRequest.playback(...)` names its video track, so one session
+> could change format between requests. Nobody upstream has built that.
 
 - the bootstrap choice **is** the playback quality, not a starting guess;
 - `openSabrSession({ maxHeight })` is therefore the quality control;

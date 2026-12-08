@@ -40,24 +40,59 @@ die()  { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 # any of these, the plugin stops compiling — better to find out here, with the
 # old pin still recoverable, than midway through an app build.
 #
-# Keep in sync with android/src/main/kotlin/ink/harsh/plugins/pipe/.
+# Keep in sync with android/src/main/kotlin/ink/harsh/plugins/pipe/: every
+# extractor class imported there, plus StreamingService (reached through
+# ServiceList.YouTube) and NewPipe's Description (reached through
+# StreamInfo.getDescription, and a record since upstream #1486).
 PIPEPIPE_API=(
+    "extractor/src/main/java/org/schabi/newpipe/extractor/Image.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/NewPipe.java"
-    "extractor/src/main/java/org/schabi/newpipe/extractor/StreamingService.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/ServiceList.java"
-    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/StreamingService.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/CancellableCall.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/Downloader.java"
-    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/YoutubeSabrSession.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/Request.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/Response.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/StreamingResponse.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/exceptions/ExtractionException.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/exceptions/ReCaptchaException.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/localization/ContentCountry.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/localization/Localization.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/YoutubePoTokenResult.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/YoutubeSabrFormatTimeline.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/YoutubeSabrInfo.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/YoutubeSabrRequest.java"
-    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/YoutubeSabrFormatTimeline.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/YoutubeSabrSession.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/exception/SabrAttestationException.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/exception/SabrProtocolException.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/media/SabrMediaSegment.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/protocol/SabrStreamingResponseReader.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockApiSettings.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/AudioStream.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/DeliveryMethod.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/Stream.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamType.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/SubtitlesStream.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/VideoStream.java"
 )
 NEWPIPE_API=(
+    "extractor/src/main/java/org/schabi/newpipe/extractor/Image.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/NewPipe.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/ServiceList.java"
-    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java"
     "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/Downloader.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/Request.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/downloader/Response.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/exceptions/ReCaptchaException.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/localization/ContentCountry.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/localization/Localization.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/AudioStream.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/Description.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/Stream.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamType.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/SubtitlesStream.java"
+    "extractor/src/main/java/org/schabi/newpipe/extractor/stream/VideoStream.java"
 )
 
 # $1 = path, $2 = label, $3 = tracked branch
@@ -87,7 +122,11 @@ show_incoming() {
 
     # A build-file change can move the toolchain or add a dependency our
     # android/build.gradle does not declare yet.
-    if git -C "$path" diff --name-only "$cur..$new" | grep -qE '(^|/)(build\.gradle(\.kts)?|libs\.versions\.toml|settings\.gradle(\.kts)?)$'; then
+    # Capture first: `git diff | grep -q` SIGPIPEs git on a long diff, and
+    # pipefail turns that match into a miss (see build-extractors.sh).
+    local changed
+    changed="$(git -C "$path" diff --name-only "$cur..$new")"
+    if printf '%s\n' "$changed" | grep -E '(^|/)(build\.gradle(\.kts)?|libs\.versions\.toml|settings\.gradle(\.kts)?)$' >/dev/null; then
         warn "$label build files changed — re-check dependencies and toolchain in android/build.gradle"
         git -C "$path" diff "$cur..$new" -- '*build.gradle*' '*libs.versions.toml' | head -60 | sed 's/^/      /'
     fi
@@ -109,7 +148,7 @@ verify_api() {
 PP="submodules/PipePipeExtractor"
 NP="submodules/NewPipeExtractor"
 
-[ -f "$PP/settings.gradle" ] || die "Submodules not initialised. Run: npm run extractors:init"
+[ -f "$PP/settings.gradle" ] || die "Submodules not initialised. Run: bun run extractors:init"
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
     [ "$ONLY" = "newpipe" ] || show_incoming "$PP" "PipePipeExtractor" main || true

@@ -27,8 +27,8 @@ changed() { printf '  \033[31mCHANGED\033[0m  §%-3s %s\n' "$1" "$2"; changed=$(
 note()    { printf '           %s\n' "$1"; }
 head2()   { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
-[ -d "$PP" ] || { echo "PipePipeExtractor submodule missing. Run: npm run extractors:init" >&2; exit 1; }
-[ -d "$NP" ] || { echo "NewPipeExtractor submodule missing. Run: npm run extractors:init" >&2; exit 1; }
+[ -d "$PP" ] || { echo "PipePipeExtractor submodule missing. Run: bun run extractors:init" >&2; exit 1; }
+[ -d "$NP" ] || { echo "NewPipeExtractor submodule missing. Run: bun run extractors:init" >&2; exit 1; }
 
 # assert_grep <section> <expect:yes|no> <file> <pattern> <description>
 assert_grep() {
@@ -111,6 +111,10 @@ assert_grep 6 yes "$PP/stream/StreamInfo.java" \
 assert_grep 6 no  "$NP/stream/StreamInfo.java" \
     'String getUploaderAvatarUrl\(\)' "NewPipe still lacks it"
 
+head2 "6a. dislikeCount"
+assert_grep 6a yes "$PP/StreamingService.java" \
+    'boolean fetchDislike = false' "PipePipe still leaves ReturnYouTubeDislike off by default"
+
 head2 "7. SponsorBlock"
 assert_grep 7 yes "$PP/stream/StreamInfo.java" \
     'getSponsorBlockSegments' "PipePipe still exposes SponsorBlock segments"
@@ -148,6 +152,8 @@ else
 fi
 
 head2 "9. Player-client constants"
+assert_grep 9 yes "$PP/NewPipe.java" \
+    'youtubePlayerClient = "tv_samsung"' "upstream default client is still tv_samsung (we pin visionos)"
 for client in visionos mweb; do
     assert_grep 9 yes "$PP/NewPipe.java" \
         "\"$client\"" "setYoutubePlayerClient still accepts \"$client\""
@@ -209,6 +215,31 @@ assert_grep 12 yes "$ROOT/submodules/NewPipeExtractor/gradle/libs.versions.toml"
     'protobuf-javalite' "NewPipe still on protobuf-javalite (collides; stays relocated)"
 assert_grep 12 yes "$ROOT/submodules/NewPipeExtractor/gradle/libs.versions.toml" \
     'rhino = "1\.8' "NewPipe still pins rhino 1.8.x (1.9.0 needs minSdk 26)"
+
+head2 "13. Local signature deciphering"
+# The decoder hook we hang PipeLocalPlayerDecoder off. If it disappears or is
+# renamed, the local decoder silently stops being installed and every extraction
+# goes back to api.pipepipe.dev -- no error, no failed build.
+assert_grep 13 yes "$PP/services/youtube/YoutubeApiDecoder.java" \
+    'static void setLocalDecoder' "PipePipe still exposes setLocalDecoder"
+# One escaped exception unregisters us for the life of the process. If this
+# behaviour changes, PipeLocalPlayerDecoder's internal retry is either
+# unnecessary or insufficient.
+assert_grep 13 yes "$PP/services/youtube/YoutubeApiDecoder.java" \
+    'disableLocalDecoder' "PipePipe still disables a failing local decoder permanently"
+# decodeBatch takes a PLAYER id, not a video id -- the whole reason
+# PipeLocalPlayerDecoder has to borrow a video id from getPlayerData.
+assert_grep 13 yes "$PP/services/youtube/YoutubeJavaScriptDecoder.java" \
+    'decodeBatch' "PipePipe's decoder interface still exposes decodeBatch"
+assert_grep 13 yes "$PP/services/youtube/YoutubeJavaScriptDecoder.java" \
+    'PlayerData getPlayerData' "PipePipe's decoder interface still exposes getPlayerData"
+# The three NewPipe entry points the local decoder is built on.
+assert_grep 13 yes "$NP/services/youtube/YoutubeJavaScriptPlayerManager.java" \
+    'getSignatureTimestamp' "NewPipe still exposes getSignatureTimestamp"
+assert_grep 13 yes "$NP/services/youtube/YoutubeJavaScriptPlayerManager.java" \
+    'deobfuscateSignature' "NewPipe still exposes deobfuscateSignature"
+assert_grep 13 yes "$NP/services/youtube/YoutubeJavaScriptPlayerManager.java" \
+    'getUrlWithThrottlingParameterDeobfuscated' "NewPipe still deobfuscates n only via a URL"
 
 printf '\n'
 if [ "$changed" -eq 0 ]; then

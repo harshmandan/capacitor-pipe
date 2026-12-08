@@ -11,8 +11,8 @@ differs, why, and what to re-check when you bump that dependency.
 divergence, add a row here — a silent one is the failure mode this file exists
 to prevent.
 
-Verified against PipePipeExtractor `8d2799a` and NewPipeExtractor `v0.26.5`
-(2026-08-17).
+Verified against PipePipeExtractor `4835a08` (v5.4.0, 2026-10-14) and
+NewPipeExtractor `v0.26.5` (2026-08-17).
 
 ---
 
@@ -173,16 +173,20 @@ acceptable, but do not treat `thumbnailUrl` as engine-stable.
 in PipePipe and `Locale` in NewPipe. We do not surface it today — if you start
 mapping it, it needs a per-engine branch.
 
-### 6a. `dislikeCount` (observed live, not compile-visible)
+### 6a. `dislikeCount` (converged at `-1`; asserted)
 
-Same video, same run: PipePipe returned `89`, NewPipe returned `-1` (its
-"unknown" sentinel). PipePipe restores dislikes via ReturnYouTubeDislike as a
-best-effort side call; NewPipe does not.
+Both engines now return `-1`, the "unknown" sentinel. Until PipePipe v5.4.0
+they differed: on `iUtnZpzkbG8` (2026-08-17) PipePipe returned `89` and NewPipe
+`-1`, because PipePipe fetched dislikes from ReturnYouTubeDislike as a side
+call. Upstream `0dfb2d88` turned that off by default
+(`StreamingService.fetchDislike = false`). We never call `setFetchDislike`, and
+we chose to leave it off: it is a request to a third party on every extraction.
 
-Observed on `iUtnZpzkbG8`, 2026-08-17.
-
-**Consequence:** `dislikeCount` is engine-dependent and `-1` means "unknown",
-not "zero". Check `result.engine` before showing it.
+**Re-check on a PipePipe bump:** `check-divergences.sh` asserts the default is
+still `false`. If upstream turns it back on, every extraction quietly starts
+calling ReturnYouTubeDislike again and the engines diverge again. If you ever
+opt in, do it per call under `CLIENT_LOCK`, the way SponsorBlock (§7) is
+installed and cleared.
 
 ### 6b. `description` content format (observed live, not compile-visible)
 
@@ -243,10 +247,10 @@ the install in `PipePipeEngine` breaks — the checker asserts both.
 The largest behavioural split. PipePipe **implements** SABR; NewPipe
 deliberately **avoids** it.
 
-| | PipePipe `8d2799a` | NewPipe `v0.26.5` |
+| | PipePipe `4835a08` | NewPipe `v0.26.5` |
 |---|---|---|
 | `DeliveryMethod.SABR` | yes | no |
-| SABR classes | 21 | 0 |
+| SABR classes | 23 | 0 |
 | Landed via | PR #69, 2026-06-24, +8611 lines | — |
 | Upstream stance | — | PR #1508 *"Workaround SABR enforcement by using another player client"* |
 | Tracking | — | `TeamNewPipe/NewPipe#12248`, open, "help wanted" |
@@ -254,6 +258,15 @@ deliberately **avoids** it.
 - `engine/PipePipeEngine.kt` — computes `requiresSabr`
 - `engine/NewPipeEngine.kt` — hardcoded `false`, because this fork
   cannot produce SABR streams at all
+
+**Server-requested reload is not handled (PipePipe v5.4.0+).** Upstream added
+`SabrInfoReloader`: the session reloads its player info mid-stream only if one
+is installed with `session.setInfoReloader(...)`. `PipeSabrManager` installs
+none, so a reload request still ends the session, now as `SabrReloadException`
+(a `SabrProtocolException`). That is no worse than before. To adopt it, the
+upstream hook is `YoutubeStreamExtractor::fetchSabrInfoForReload`, but it reads
+the global localization and PO-token resolver and runs inside the synchronized
+`requestOnce`, so it needs the same locking care as §9.
 
 **What NewPipe did instead (PR #1508, merged 2026-06-09, in our pin).** YouTube
 began *enforcing* SABR on the InnerTube client NewPipe used. Rather than
@@ -316,7 +329,11 @@ else
 So `mweb` means *prefer SABR*, not *support SABR*. Pinning it globally would
 force a session driver onto videos that have a perfectly good URL.
 
-- `engine/PipePipeEngine.kt` — `visionos` default, `mweb` for SABR
+- `engine/PipePipeEngine.kt` — `visionos` for pass 1, `mweb` for SABR. Both
+  are set explicitly: upstream's own default has been `tv_samsung` since
+  v5.4.0, and unknown values fall back to it. `check-divergences.sh` asserts
+  that default, so a change shows up as a red check rather than a silent shift
+  (EXTRACTION.md, 2026-10-14, for why we don't follow it).
 - `engine/PipePipeEngine.kt` — pass 1 default, pass 2 `mweb`, always
   restored in `finally`, whole sequence under `CLIENT_LOCK`
 
@@ -403,3 +420,62 @@ A new dependency there is invisible until something throws
 `NoClassDefFoundError` at runtime, because our `android/build.gradle` declares
 these by hand. `scripts/update-extractors.sh` prints build-file diffs for exactly
 this reason.
+
+---
+
+## 13. Local signature deciphering — one fork wearing the other's interface
+
+> **Status, 2026-10-20: written but not registered.** On the current pins
+> (PipePipe `4835a08`, NewPipe `f9e6bb8`) registering it in `PipePipeEngine`
+> broke the mweb/SABR pass on the `Pixel_9_API_34` emulator: every SABR test
+> failed, mostly `StreamExtractException: Could not get any stream` from the
+> mweb extraction, once a session with no progress for 30 s. With it
+> unregistered the same build passed them all, string encryption included, and
+> unmerged `main` passed the same test the same hour. Plain visionos
+> extraction worked with it on. The cause is not established. One unverified
+> guess: the signature timestamp comes from the player script NewPipe fetches,
+> which may not be the one YouTube serves the mweb client. Until the SABR suite
+> passes with it registered, deciphering goes to PipePipe's API as before.
+
+The only place that deliberately imports **both** namespaces in one file:
+`android/src/main/kotlin/ink/harsh/plugins/pipe/youtube/PipeLocalPlayerDecoder.kt`.
+
+| Concern | PipePipe | NewPipe |
+|---|---|---|
+| Where deciphering runs | remote — `https://api.pipepipe.dev/decoder/decode` | local, in Rhino |
+| Pluggable decoder | yes — `YoutubeApiDecoder.setLocalDecoder(YoutubeJavaScriptDecoder)` | no such hook |
+| Identifier at decode time | **player** ID (`decodeBatch(playerId, ...)`) | **video** ID (`deobfuscateSignature(videoId, sig)`) |
+| Bare `n` deobfuscation | `decodeBatch(..., nParams)` takes raw values | only `getUrlWithThrottlingParameterDeobfuscated(videoId, url)` — a whole URL |
+| Failure policy | `disableLocalDecoder` unregisters **permanently**, on any exception | n/a |
+
+We implement PipePipe's `YoutubeJavaScriptDecoder` on top of the **relocated**
+NewPipe fork, so the primary engine deciphers on device and never calls
+PipePipe's infrastructure. Three consequences, each a place this can break
+quietly:
+
+1. **The borrowed video ID.** PipePipe's `decodeBatch` receives no video ID, so
+   `getPlayerData` stashes one and `decodeBatch` reuses it. Tolerable only
+   because NewPipe uses the ID solely to locate the *global* player script;
+   concurrent extractions may overwrite each other and still decode correctly.
+   A borrowed ID that is deleted or geo-blocked is the real failure, hence the
+   retry.
+2. **`playerId` is synthetic** (`"localjs"`). Safe only while PipePipe keeps it
+   as a decode cache key. **If it ever reaches an InnerTube payload this breaks
+   silently** — YouTube would see a player ID that does not exist.
+   `signatureTimestamp` does reach the payload and comes from the same NewPipe
+   player as the signatures, so those two cannot disagree.
+3. **One escaped exception disables us forever.** `PipeLocalPlayerDecoder`
+   therefore retries internally; anything that escapes reverts the process to
+   the remote API with no log and no failed build.
+
+**On upgrade (PipePipe):** re-check that `YoutubeJavaScriptDecoder` still has
+this shape, that `setLocalDecoder`/`disableLocalDecoder` semantics are unchanged,
+and above all that `playerId` still never leaves the decoder.
+
+**On upgrade (NewPipe):** re-check `YoutubeJavaScriptPlayerManager` still exposes
+`getSignatureTimestamp`, `deobfuscateSignature` and
+`getUrlWithThrottlingParameterDeobfuscated`.
+
+- `LocalPlayerDecoderTest.extractionNeverContactsPipePipesApi` — asserts on the
+  URLs actually requested, which is the only assertion that distinguishes local
+  deciphering from remote.

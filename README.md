@@ -10,12 +10,56 @@ Formerly `capacitor-npe`.
 
 ## Install
 
+Not published to npm yet. Install it from this GitHub repository: build it once,
+pack it into a tarball, and add the tarball to your app.
+
+Requires Capacitor 9 (minSdk 26, compileSdk 37, AGP 9.4, JDK 21) in your app, and
+[bun](https://bun.sh) to build the plugin.
+
+**1. Build and pack the plugin**
+
 ```bash
-npm install capacitor-pipe
-npx cap sync
+git clone https://github.com/harshmandan/capacitor-pipe.git
+cd capacitor-pipe
+bun install
+bun run build
+bun pm pack
 ```
 
-Requires Capacitor 9 (minSdk 26, compileSdk 37, AGP 9.4, JDK 21).
+This writes `capacitor-pipe-<version>.tgz` in the repository root.
+
+**2. Add it to your Capacitor app**
+
+```bash
+npm install /path/to/capacitor-pipe/capacitor-pipe-1.0.0.tgz   # or: bun add <same path>
+npx cap sync android
+```
+
+To keep builds reproducible, copy the `.tgz` into your app (for example
+`vendor/`) and install it from there, so the dependency doesn't point at a
+checkout on one machine.
+
+**3. Update**
+
+```bash
+cd capacitor-pipe
+git pull
+bun install
+bun run build
+bun pm pack
+```
+
+Then rerun the install command from step 2 and `npx cap sync android`.
+
+### Why not `npm install github:harshmandan/capacitor-pipe`?
+
+`dist/` (the compiled JavaScript) is built, not committed, so a direct git
+install has no entry point and `import { Pipe } from 'capacitor-pipe'` fails.
+npm refuses it outright: a git checkout carries this repository's bun-only
+`preinstall` check, which only steps aside in a packed or published copy.
+
+The Android extractor jars (`android/libs/`) and the WebView assets are
+committed, so the tarball has everything the native side needs.
 
 ## Extraction
 
@@ -42,8 +86,8 @@ result.attempts.forEach((a) => console.log(a.engine, a.ok, a.error));
 
 The two engines are not interchangeable — they differ in ways worth knowing
 before you render their output. See [docs/DIVERGENCES.md](docs/DIVERGENCES.md); the
-short version is that `dislikeCount`, `description` markup and SABR support all
-depend on which engine answered.
+short version is that `description` markup and SABR support depend on which
+engine answered.
 
 They also differ in what YouTube _gives_ them, which is not a property of this
 library and changes without notice. As of 2026-08-20 the primary engine gets no
@@ -80,9 +124,15 @@ Shaka or Media3's `DashMediaSource` all play it unmodified.
 ### One session, one quality
 
 **A SABR session opens on one video format and serves only that one.** It is
-not an adaptive ladder with a preferred rung: the protocol requires a concrete
-selection up front, and the manifest advertises exactly what the session can
-serve, so there is nothing for a player to switch between.
+not an adaptive ladder with a preferred rung: the session picks one format up
+front, and the manifest advertises exactly what the session can serve, so there
+is nothing for a player to switch between.
+
+That is this library's limit, not SABR's. The protocol names the video format on
+every request, so a session could change format mid-stream, as YouTube's own app
+does. Neither upstream client does it either: PipePipeClient and NewPipe both
+change quality by reloading at the current position, which is what the paragraph
+below describes.
 
 That makes `maxHeight` the quality knob, and omitting it the loudest possible
 choice — the tallest format there is, which on a 4K source is 2160p onto
@@ -92,10 +142,22 @@ whatever handset asked:
 const session = await Pipe.openSabrSession({ videoUrl, maxHeight: 720 });
 ```
 
-To change quality, close the session and open another with a different cap,
-passing the current position as `startPositionMs` so playback resumes where it
-was. When every format is taller than the cap the shortest is used, so a
-1080p-only video asked for 720p plays rather than failing.
+To change quality, open another session with a different cap at the current
+position, load it, and only then close the old one — the player is still
+reading the old session until the new one is loaded. With the native player,
+`switchSabrQuality` does exactly that:
+
+```ts
+const next = await switchSabrQuality({ sessionId: session.sessionId!, videoUrl, maxHeight: 480 });
+// next.sessionId is now the one to close when playback ends.
+```
+
+Pass the same `videoUrl` as the first open. A reopen of the same URL within 20
+minutes (sooner if the streaming URL expires first) reuses the earlier
+extraction instead of repeating it, which is most of what a switch waits for;
+if the reused one turns out stale, the open quietly extracts again. When every
+format is taller than the cap the shortest is used, so a 1080p-only video asked
+for 720p plays rather than failing.
 
 Two things followed from getting this wrong once, and both are worth knowing.
 The manifest used to advertise every format the extraction knew about — 6 video
@@ -203,7 +265,7 @@ them, so anything distributing it inherits GPL-3.0.
 ### extractStreamInfo(...)
 
 ```typescript
-extractStreamInfo(options: ExtractStreamInfoOptions) => any
+extractStreamInfo(options: ExtractStreamInfoOptions) => Promise<StreamInfoResult>
 ```
 
 Extract stream information for a YouTube URL.
@@ -216,7 +278,7 @@ even when the call ultimately succeeds.
 | ------------- | ----------------------------------------------------------------------------- |
 | **`options`** | <code><a href="#extractstreaminfooptions">ExtractStreamInfoOptions</a></code> |
 
-**Returns:** <code>any</code>
+**Returns:** <code>Promise&lt;<a href="#streaminforesult">StreamInfoResult</a>&gt;</code>
 
 --------------------
 
@@ -224,7 +286,7 @@ even when the call ultimately succeeds.
 ### openSabrSession(...)
 
 ```typescript
-openSabrSession(options: OpenSabrSessionOptions) => any
+openSabrSession(options: OpenSabrSessionOptions) => Promise<SabrSessionResult>
 ```
 
 Open a SABR playback session.
@@ -242,7 +304,7 @@ token this call fails.
 | ------------- | ------------------------------------------------------------------------- |
 | **`options`** | <code><a href="#opensabrsessionoptions">OpenSabrSessionOptions</a></code> |
 
-**Returns:** <code>any</code>
+**Returns:** <code>Promise&lt;<a href="#sabrsessionresult">SabrSessionResult</a>&gt;</code>
 
 --------------------
 
@@ -250,7 +312,7 @@ token this call fails.
 ### closeSabrSession(...)
 
 ```typescript
-closeSabrSession(options: { sessionId: string; }) => any
+closeSabrSession(options: { sessionId: string; }) => Promise<void>
 ```
 
 Tear down a SABR session and release its cache, tokens and loopback routes.
@@ -259,15 +321,13 @@ Tear down a SABR session and release its cache, tokens and loopback routes.
 | ------------- | ----------------------------------- |
 | **`options`** | <code>{ sessionId: string; }</code> |
 
-**Returns:** <code>any</code>
-
 --------------------
 
 
 ### providePoToken(...)
 
 ```typescript
-providePoToken(options: PoTokenOptions) => any
+providePoToken(options: PoTokenOptions) => Promise<void>
 ```
 
 Supply a Proof-of-Origin token for a video, before opening its SABR session.
@@ -289,36 +349,23 @@ unattested session.
 | ------------- | --------------------------------------------------------- |
 | **`options`** | <code><a href="#potokenoptions">PoTokenOptions</a></code> |
 
-**Returns:** <code>any</code>
-
 --------------------
 
 
 ### getEngineStatus()
 
 ```typescript
-getEngineStatus() => any
+getEngineStatus() => Promise<EngineStatus>
 ```
 
 Report which engines and playback paths are available at runtime.
 
-**Returns:** <code>any</code>
+**Returns:** <code>Promise&lt;<a href="#enginestatus">EngineStatus</a>&gt;</code>
 
 --------------------
 
 
 ### Interfaces
-
-
-#### ExtractStreamInfoOptions
-
-| Prop                 | Type                 | Description                                                                                 |
-| -------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
-| **`videoUrl`**       | <code>string</code>  |                                                                                             |
-| **`engines`**        | <code>{}</code>      | Restrict extraction to these engines, in this order. Defaults to `['pipepipe', 'newpipe']`. |
-| **`sponsorBlock`**   | <code>boolean</code> | Fetch SponsorBlock segments. Best-effort; never blocks extraction. Default false.           |
-| **`localization`**   | <code>string</code>  | BCP-47 localisation, e.g. `en-GB`. Affects what YouTube returns, not just formatting.       |
-| **`contentCountry`** | <code>string</code>  | ISO-3166 country code. Affects availability and recommendations.                            |
 
 
 #### StreamInfoResult
@@ -328,7 +375,7 @@ Report which engines and playback paths are available at runtime.
 | **`success`**    | <code>boolean</code>                                          |                                                                         |
 | **`error`**      | <code>string</code>                                           |                                                                         |
 | **`engine`**     | <code><a href="#extractionengine">ExtractionEngine</a></code> | The engine that produced `streamInfo`. Absent when every engine failed. |
-| **`attempts`**   | <code>{}</code>                                               | Every engine tried, in order, including the ones that failed.           |
+| **`attempts`**   | <code>EngineAttempt[]</code>                                  | Every engine tried, in order, including the ones that failed.           |
 | **`streamInfo`** | <code><a href="#streaminfo">StreamInfo</a></code>             |                                                                         |
 
 
@@ -347,35 +394,35 @@ One engine's attempt at an extraction, successful or not.
 
 #### StreamInfo
 
-| Prop                          | Type                                              | Description                                                                                                                                     |
-| ----------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`id`**                      | <code>string</code>                               |                                                                                                                                                 |
-| **`url`**                     | <code>string</code>                               |                                                                                                                                                 |
-| **`title`**                   | <code>string</code>                               |                                                                                                                                                 |
-| **`duration`**                | <code>number</code>                               | Duration in seconds.                                                                                                                            |
-| **`streamType`**              | <code><a href="#streamtype">StreamType</a></code> |                                                                                                                                                 |
-| **`isLive`**                  | <code>boolean</code>                              |                                                                                                                                                 |
-| **`uploader`**                | <code>string</code>                               |                                                                                                                                                 |
-| **`uploaderUrl`**             | <code>string</code>                               |                                                                                                                                                 |
-| **`uploaderAvatarUrl`**       | <code>string</code>                               |                                                                                                                                                 |
-| **`uploaderVerified`**        | <code>boolean</code>                              |                                                                                                                                                 |
-| **`uploaderSubscriberCount`** | <code>number</code>                               |                                                                                                                                                 |
-| **`viewCount`**               | <code>number</code>                               |                                                                                                                                                 |
-| **`likeCount`**               | <code>number</code>                               |                                                                                                                                                 |
-| **`dislikeCount`**            | <code>number</code>                               | Restored via ReturnYouTubeDislike where the engine supports it.                                                                                 |
-| **`description`**             | <code>string</code>                               |                                                                                                                                                 |
-| **`textualUploadDate`**       | <code>string</code>                               |                                                                                                                                                 |
-| **`uploadDate`**              | <code>string</code>                               | ISO-8601 upload timestamp.                                                                                                                      |
-| **`category`**                | <code>string</code>                               |                                                                                                                                                 |
-| **`tags`**                    | <code>{}</code>                                   |                                                                                                                                                 |
-| **`thumbnailUrl`**            | <code>string</code>                               | Highest-resolution thumbnail, kept for convenience.                                                                                             |
-| **`thumbnails`**              | <code>{}</code>                                   |                                                                                                                                                 |
-| **`videoStreams`**            | <code>{}</code>                                   |                                                                                                                                                 |
-| **`audioStreams`**            | <code>{}</code>                                   |                                                                                                                                                 |
-| **`videoOnlyStreams`**        | <code>{}</code>                                   |                                                                                                                                                 |
-| **`subtitles`**               | <code>{}</code>                                   |                                                                                                                                                 |
-| **`sponsorBlockSegments`**    | <code>{}</code>                                   |                                                                                                                                                 |
-| **`requiresSabr`**            | <code>boolean</code>                              | True when YouTube served this video only over SABR, meaning the stream arrays contain no directly playable URL. Open a SABR session to play it. |
+| Prop                          | Type                                              | Description                                                                                                                                                                                                                         |
+| ----------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`id`**                      | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`url`**                     | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`title`**                   | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`duration`**                | <code>number</code>                               | Duration in seconds.                                                                                                                                                                                                                |
+| **`streamType`**              | <code><a href="#streamtype">StreamType</a></code> |                                                                                                                                                                                                                                     |
+| **`isLive`**                  | <code>boolean</code>                              |                                                                                                                                                                                                                                     |
+| **`uploader`**                | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`uploaderUrl`**             | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`uploaderAvatarUrl`**       | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`uploaderVerified`**        | <code>boolean</code>                              |                                                                                                                                                                                                                                     |
+| **`uploaderSubscriberCount`** | <code>number</code>                               |                                                                                                                                                                                                                                     |
+| **`viewCount`**               | <code>number</code>                               |                                                                                                                                                                                                                                     |
+| **`likeCount`**               | <code>number</code>                               |                                                                                                                                                                                                                                     |
+| **`dislikeCount`**            | <code>number</code>                               | `-1` means unknown, and today it is always `-1`. PipePipe can fetch it from ReturnYouTubeDislike, a third-party service, but upstream turned that off by default in v5.4.0 and this plugin leaves it off. NewPipe never fetches it. |
+| **`description`**             | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`textualUploadDate`**       | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`uploadDate`**              | <code>string</code>                               | ISO-8601 upload timestamp.                                                                                                                                                                                                          |
+| **`category`**                | <code>string</code>                               |                                                                                                                                                                                                                                     |
+| **`tags`**                    | <code>string[]</code>                             |                                                                                                                                                                                                                                     |
+| **`thumbnailUrl`**            | <code>string</code>                               | Highest-resolution thumbnail, kept for convenience.                                                                                                                                                                                 |
+| **`thumbnails`**              | <code>Thumbnail[]</code>                          |                                                                                                                                                                                                                                     |
+| **`videoStreams`**            | <code>VideoStream[]</code>                        |                                                                                                                                                                                                                                     |
+| **`audioStreams`**            | <code>AudioStream[]</code>                        |                                                                                                                                                                                                                                     |
+| **`videoOnlyStreams`**        | <code>VideoStream[]</code>                        |                                                                                                                                                                                                                                     |
+| **`subtitles`**               | <code>SubtitleStream[]</code>                     |                                                                                                                                                                                                                                     |
+| **`sponsorBlockSegments`**    | <code>SponsorBlockSegment[]</code>                |                                                                                                                                                                                                                                     |
+| **`requiresSabr`**            | <code>boolean</code>                              | True when YouTube served this video only over SABR, meaning the stream arrays contain no directly playable URL. Open a SABR session to play it.                                                                                     |
 
 
 #### Thumbnail
@@ -427,27 +474,29 @@ One engine's attempt at an extraction, successful or not.
 | **`endTimeMs`**   | <code>number</code>                                                   |                                                       |
 
 
-#### OpenSabrSessionOptions
+#### ExtractStreamInfoOptions
 
-| Prop                  | Type                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`videoUrl`**        | <code>string</code> |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| **`startPositionMs`** | <code>number</code> | Start position in milliseconds. The session preloads around this point, so setting it avoids a wasted seek on resume. Default 0.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| **`maxHeight`**       | <code>number</code> | The tallest video format to open on, in pixels — 720 for 720p. **This is the quality the video will play at, not a ceiling it adapts under.** SABR selects one format when the session opens and serves only that one, and the manifest advertises only what the session can serve, so there is nothing for a player to adapt between. Omitted means the tallest format available, which on a 4K source is 2160p onto whatever handset asked — a real cost in decode and in data. Any host with an opinion about quality should state it. When every format is taller than the cap the shortest one is used, so a 1080p-only video asked for 720p plays at 1080p rather than failing. |
+| Prop                 | Type                            | Description                                                                                 |
+| -------------------- | ------------------------------- | ------------------------------------------------------------------------------------------- |
+| **`videoUrl`**       | <code>string</code>             |                                                                                             |
+| **`engines`**        | <code>ExtractionEngine[]</code> | Restrict extraction to these engines, in this order. Defaults to `['pipepipe', 'newpipe']`. |
+| **`sponsorBlock`**   | <code>boolean</code>            | Fetch SponsorBlock segments. Best-effort; never blocks extraction. Default false.           |
+| **`localization`**   | <code>string</code>             | BCP-47 localisation, e.g. `en-GB`. Affects what YouTube returns, not just formatting.       |
+| **`contentCountry`** | <code>string</code>             | ISO-3166 country code. Affects availability and recommendations.                            |
 
 
 #### SabrSessionResult
 
-| Prop                          | Type                 | Description                                                                                                                                                                                                                             |
-| ----------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`success`**                 | <code>boolean</code> |                                                                                                                                                                                                                                         |
-| **`error`**                   | <code>string</code>  |                                                                                                                                                                                                                                         |
-| **`sessionId`**               | <code>string</code>  | Handle for {@link PipePlugin.closeSabrSession} and for native player lookup.                                                                                                                                                            |
-| **`manifestUrl`**             | <code>string</code>  | A DASH manifest served on loopback, e.g. `http://127.0.0.1:52731/&lt;sessionId&gt;/manifest.mpd`. Playable by any web player (dash.js, Shaka) and by Media3's `DashMediaSource`. This is the portable path — it needs no native wiring. |
-| **`nativePlaybackAvailable`** | <code>boolean</code> | True when Media3 is on the app's classpath, meaning native code can build a zero-copy MediaSource with `PipeSabr.mediaSourceFactory(sessionId)` instead of going over loopback.                                                         |
-| **`formats`**                 | <code>{}</code>      |                                                                                                                                                                                                                                         |
-| **`isLive`**                  | <code>boolean</code> |                                                                                                                                                                                                                                         |
-| **`durationMs`**              | <code>number</code>  |                                                                                                                                                                                                                                         |
+| Prop                          | Type                      | Description                                                                                                                                                                                                                             |
+| ----------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`success`**                 | <code>boolean</code>      |                                                                                                                                                                                                                                         |
+| **`error`**                   | <code>string</code>       |                                                                                                                                                                                                                                         |
+| **`sessionId`**               | <code>string</code>       | Handle for {@link PipePlugin.closeSabrSession} and for native player lookup.                                                                                                                                                            |
+| **`manifestUrl`**             | <code>string</code>       | A DASH manifest served on loopback, e.g. `http://127.0.0.1:52731/&lt;sessionId&gt;/manifest.mpd`. Playable by any web player (dash.js, Shaka) and by Media3's `DashMediaSource`. This is the portable path — it needs no native wiring. |
+| **`nativePlaybackAvailable`** | <code>boolean</code>      | True when Media3 is on the app's classpath, meaning native code can build a zero-copy MediaSource with `PipeSabr.mediaSourceFactory(sessionId)` instead of going over loopback.                                                         |
+| **`formats`**                 | <code>SabrFormat[]</code> |                                                                                                                                                                                                                                         |
+| **`isLive`**                  | <code>boolean</code>      |                                                                                                                                                                                                                                         |
+| **`durationMs`**              | <code>number</code>       |                                                                                                                                                                                                                                         |
 
 
 #### SabrFormat
@@ -466,6 +515,15 @@ A format offered by a SABR session.
 | **`approxDurationMs`** | <code>number</code>             |
 
 
+#### OpenSabrSessionOptions
+
+| Prop                  | Type                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`videoUrl`**        | <code>string</code> |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **`startPositionMs`** | <code>number</code> | Start position in milliseconds. The session preloads around this point, so setting it avoids a wasted seek on resume. Default 0.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| **`maxHeight`**       | <code>number</code> | The tallest video format to open on, in pixels — 720 for 720p. **This is the quality the video will play at, not a ceiling it adapts under.** The session selects one format when it opens and serves only that one, and the manifest advertises only what the session can serve, so there is nothing for a player to adapt between. That is this library's limit, not SABR's; to change quality, reopen at the current position. Omitted means the tallest format available, which on a 4K source is 2160p onto whatever handset asked — a real cost in decode and in data. Any host with an opinion about quality should state it. When every format is taller than the cap the shortest one is used, so a 1080p-only video asked for 720p plays at 1080p rather than failing. |
+
+
 #### PoTokenOptions
 
 | Prop                | Type                | Description                                                                                                                               |
@@ -481,12 +539,12 @@ A format offered by a SABR session.
 
 Availability of each engine and of the optional native playback path.
 
-| Prop                  | Type                 | Description                                                                |
-| --------------------- | -------------------- | -------------------------------------------------------------------------- |
-| **`available`**       | <code>{}</code>      | Engines present on the classpath, in fallback order.                       |
-| **`pipePipeVersion`** | <code>string</code>  |                                                                            |
-| **`newPipeVersion`**  | <code>string</code>  |                                                                            |
-| **`media3Available`** | <code>boolean</code> | True when androidx.media3 was found, enabling the native MediaSource path. |
+| Prop                  | Type                            | Description                                                                |
+| --------------------- | ------------------------------- | -------------------------------------------------------------------------- |
+| **`available`**       | <code>ExtractionEngine[]</code> | Engines present on the classpath, in fallback order.                       |
+| **`pipePipeVersion`** | <code>string</code>             |                                                                            |
+| **`newPipeVersion`**  | <code>string</code>             |                                                                            |
+| **`media3Available`** | <code>boolean</code>            | True when androidx.media3 was found, enabling the native MediaSource path. |
 
 
 ### Type Aliases

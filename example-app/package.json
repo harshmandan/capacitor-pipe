@@ -7,22 +7,29 @@
     "capacitor",
     "mobile"
   ],
+  "workspaces": [
+    ".."
+  ],
   "scripts": {
     "start": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preinstall": "node ../scripts/only-bun.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "^9.0.0",
-    "@capacitor/core": "^9.0.0",
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
     "@capacitor/filesystem": "^9.0.0",
-    "capacitor-pipe": "link:.."
+    "capacitor-pipe": "workspace:*"
   },
   "devDependencies": {
-    "@capacitor/cli": "^9.0.0",
-    "vite": "^5.4.2"
+    "@capacitor/cli": "^9.1.1",
+    "vite": "^8.3.4"
   },
-  "packageManager": "pnpm@10.11.0",
+  "packageManager": "bun@1.4.2",
   "author": "",
-  "license": "ISC"
+  "license": "ISC",
+  "engines": {
+    "bun": ">=1.3.0"
+  }
 }

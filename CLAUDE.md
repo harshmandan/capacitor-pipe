@@ -39,7 +39,9 @@ android/src/main/kotlin/ink/harsh/plugins/pipe/
 android/libs/                 built extractor jars — SHIPPED, generated, not hand-edited
 submodules/PipePipeExtractor  pinned upstream, pristine
 submodules/NewPipeExtractor   pinned upstream, pristine
+tools/js/                     readable source for the WebView assets — EDIT HERE
 tools/shade/                  relocates NewPipeExtractor into a private namespace
+tools/strenc/                 encrypts identifying string literals in the jars (see ENCRYPTED-STRINGS.md)
 tools/force-java17.init.gradle  toolchain override for PipePipe (see Gotcha 1)
 scripts/                      build / update / verify
 ```
@@ -51,16 +53,42 @@ yourself wanting to change extractor source, wrap it on our side instead.
 ## Build
 
 ```bash
-npm run extractors:init      # git submodule update --init --recursive
-npm run extractors:build     # build both extractors -> android/libs/*.jar
-npm run build                # TypeScript + docgen
-npm run verify:android       # compile the Android module
+bun install                  # bun ONLY — npm/pnpm are refused, see Gotcha 13
+bun run extractors:init      # git submodule update --init --recursive
+bun run extractors:build     # build both extractors -> android/libs/*.jar
+bun run assets:build         # obfuscate tools/js -> android/src/main/assets
+bun run build                # assets + TypeScript + docgen
+bun run test                 # type-check the tests, then bun test
+bun run test:assets          # run the shipped, obfuscated WebView asset
+bun run verify:android       # compile the Android module
 ```
+
+**JDK 21, not 17 and not 25.** The window is narrow and both edges fail with
+errors that name neither Java nor the JDK: on 17 `capacitor-android` dies with
+`invalid source release: 21`, and on 25 Gradle 8.14.3's Groovy cannot compile a
+build script at all — `BUG! exception in phase 'semantic analysis' ...
+Unsupported class file major version 69`, reported against `settings.gradle`.
+That second one hides behind Gradle's compiled-script cache, so it appears the
+first time a settings file changes rather than when the JDK does.
+
+```bash
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+```
+
+This is independent of Gotcha 1: that is about the *bytecode the extractors
+emit*, this is about the JVM Gradle itself runs on.
 
 `android/libs/*.jar` is generated but **committed and published** — npm tarballs
 cannot carry git submodules, so a consuming app never sees `submodules/`. The
 submodules are the development path; `android/libs/` is the published path.
-Regenerate with `npm run extractors:build`, never by hand.
+Regenerate with `bun run extractors:build`, never by hand.
+
+`android/src/main/assets/*.js` follows the same rule for the same reason. The
+readable source is `tools/js/`; the shipped asset is the obfuscated output of
+`bun run assets:build`, committed because a consuming app builds from our tree
+and never runs our scripts. **Edit `tools/js/`, never the asset.** Keeping the
+source readable is what makes re-syncing a PipePipeClient fix a translation
+rather than an excavation.
 
 ## Updating the extractors
 
@@ -87,11 +115,11 @@ on. Add to them whenever the wrapper starts calling something new.
 [docs/DIVERGENCES.md](docs/DIVERGENCES.md) records every point where our code forks to
 handle the two engines differently, with file and symbol anchors and what to
 re-check per dependency. `scripts/check-divergences.sh` asserts them against both
-submodules' source (39 checks), and `update-extractors.sh` runs it before
+submodules' source (48 checks), and `update-extractors.sh` runs it before
 rebuilding, rolling the pins back if anything changed.
 
 ```bash
-npm run extractors:check     # assert the recorded divergences still hold
+bun run extractors:check     # assert the recorded divergences still hold
 ```
 
 **Whenever you write code that treats the two engines differently, add it to
@@ -219,16 +247,30 @@ finding the app's `variables.gradle` values through the plugin's own project.
 Compose is held at **bom 2026.09.00 (Compose 1.12)**. 1.13 needs compileSdk
 37.1, a minor SDK level Capacitor 9 does not compile against.
 
-### 5. PipePipe's YouTube path depends on a remote service
+### 5. PipePipe's YouTube path depends on a remote service — unless we intervene
 
 PipePipe replaced NewPipe's local Rhino execution with
 `YoutubeApiDecoder.decodeSignature(...)` against a **PipePipe-hosted** decoder.
-Signature and `n`-parameter deciphering therefore require reaching their
-infrastructure. NewPipe still deciphers locally in Rhino.
+Left alone, the *first outbound request of a cold extraction* goes to
+`api.pipepipe.dev/decoder/latest-player` — before YouTube — because the signature
+timestamp is needed to build the InnerTube payload. Cached 24h thereafter.
 
-This is the main reason the fallback earns its keep: the two engines fail for
-genuinely different reasons. It is also a privacy consideration worth surfacing
-to users.
+`PipeLocalPlayerDecoder` is written to close that hole: it implements PipePipe's
+`YoutubeJavaScriptDecoder` on top of the relocated NewPipe fork, so deciphering
+happens on device and the API is never called. **It is not registered today**:
+with it on, the mweb/SABR pass returned no streams on the current pins
+(DIVERGENCES.md §13, 2026-10-20), so the remote API is still in use. See DIVERGENCES.md §13 — it is
+the one file that imports both namespaces, and the borrowed-video-ID and
+synthetic-`playerId` caveats there are load bearing.
+
+The remote path remains as PipePipe's own fallback, so this is a preference, not
+a guarantee. **If the local decoder throws even once, PipePipe unregisters it
+permanently** and the process silently reverts to the API — no log, no failed
+build. `LocalPlayerDecoderTest.extractionNeverContactsPipePipesApi` asserts on
+the URLs actually requested, which is the only way to tell the two apart.
+
+The two engines still fail for genuinely different reasons, which is why the
+fallback earns its keep.
 
 ### 6. SABR is a session, not a URL
 
@@ -255,8 +297,10 @@ else
 
 Modern player responses usually include `serverAbrStreamingUrl` **alongside**
 ordinary formats, so pinning `mweb` globally forces a session driver, a PO token
-and a WebView onto videos that had a perfectly good URL. The extractor's default
-is `visionos`, not `mweb`.
+and a WebView onto videos that had a perfectly good URL. Pass 1 uses `visionos`,
+set explicitly. Upstream's own default is `tv_samsung` since v5.4.0, and that
+client was bot-checked on every video when measured (EXTRACTION.md,
+2026-10-14).
 
 `PipePipeEngine` therefore extracts with the default client first and retries on
 `mweb` only when that yields nothing playable. The setting is global mutable
@@ -313,6 +357,12 @@ cleartext from API 28. Without an exemption the failure is
 network security policy` — which reads like a bug in the server rather than a
 policy problem.
 
+A web player in the WebView hits the same policy with a different message:
+`fetch` rejects with a bare `TypeError: Failed to fetch`, and only the devtools
+Network panel shows `net::ERR_CLEARTEXT_NOT_PERMITTED`. The example app had
+exactly this until 2026-10-14. Native SABR tests passed while its WebView could
+not reach the server at all.
+
 The library ships `res/xml/pipe_network_security_config.xml` allowing cleartext
 to loopback only. Most Capacitor apps already permit localhost, since Capacitor
 serves its own assets locally; apps that do not must point
@@ -366,11 +416,40 @@ distinctive name.
 to the app until `pnpm install` ran again — builds succeeded and the APK simply
 contained old code. Diagnosing a fixed bug that "won't go away" starts here.
 
-Now `"link:.."`, which symlinks the working tree. Verify with:
+Under bun, neither obvious fix works. `file:..` does worse than copy: it nests
+the repo inside itself (`example-app/node_modules/capacitor-pipe/example-app/...`)
+until paths overflow. `link:` takes only a name registered globally by
+`bun link`, never a path — and that global entry points at whichever checkout
+ran `bun link` last, so with two worktrees the app silently builds the other
+one's plugin.
+
+So the example app is a bun **workspace root** with the plugin as its member:
+`"workspaces": [".."]` and `"capacitor-pipe": "workspace:*"`. bun symlinks
+workspace members to their source, relatively, so each checkout links to
+itself. Run `bun install` inside `example-app/`. Verify with:
 
 ```bash
 ls -la example-app/node_modules | grep capacitor-pipe   # -> ../..
 ```
+
+An inode comparison is the check that cannot be fooled — a copy passes a casual
+`ls`:
+
+```bash
+stat -f "%i %N" example-app/node_modules/capacitor-pipe/package.json package.json
+```
+
+Related: `android/capacitor.settings.gradle` is generated and hardcodes the
+node_modules layout, so it still pointed into `node_modules/.pnpm/...` after the
+switch. Run `bunx cap update android` after changing package manager, or the
+Android build fails with "No variants exist" for `:capacitor-android`.
+
+The bun-only `preinstall` guard (`scripts/only-bun.mjs`) is **shipped in the
+package** and must stay in `files`: npm runs a dependency's `preinstall` in the
+consuming app, and a missing script fails the app's install with
+`MODULE_NOT_FOUND`. The guard enforces bun only when `bun.lock` sits next to it,
+which is true in a checkout and never in a packed copy. Never add `bun.lock` to
+`files`, or every npm user is refused.
 
 ### 14. PipePipeClient lives on Codeberg
 
@@ -630,6 +709,55 @@ seek that reloads and lands at 0:00", diagnosed as everything except a parse
 bug first. `getInt`, `getFloat` and `getDouble` do convert; `getLong` alone
 does not. Read longs as `(call.data.opt(name) as? Number)?.toLong()`.
 
+### 29. A tap on hidden controls only reveals them — which reads as dead buttons
+
+While playing, the controls hide themselves 3.5 s after they appear
+(`PipePlayerSurface`, the `controlsVisible` effect), and a tap on the video
+while they are hidden shows them instead of pressing anything under it. That is
+the intended YouTube behaviour, and it makes a slow test look like broken
+buttons: drive the player with `adb shell input tap`, look at a screenshot,
+tap the quality chip ten seconds later — the controls are back on screen, no
+sheet opened, and the next tap does the same. It was filed as "the speed and
+quality chips do not take taps" and took a debugging round to clear.
+
+Tap a control within 3.5 s of revealing it, or pause first (a paused player
+does not auto-hide). And do not take uiautomator's `clickable="false"` on the
+speed and quality chips as evidence: it reports that while the chips work.
+What settled it was a pointer probe showing the tap reaching the chip and its
+`onClick` firing — the Gotcha 22 lesson again.
+
+### 30. String encryption depends on a javac flag that leaves no trace when it fails
+
+`tools/strenc` hides identifying string literals in the extractor jars, so a
+`strings`/grep over a release APK does not announce a YouTube extractor. It
+rewrites `ldc` and `ConstantValue` — the two forms a literal normally takes.
+
+The trap: since Java 9, `a + b` compiles to `invokedynamic
+makeConcatWithConstants`, and the literal parts move into the `BootstrapMethods`
+constant pool, which is **neither** form. `strenc` cannot see them, so
+`"https://www.youtube.com/…" + id` sails through in plaintext — and roughly half
+the identifying strings are concatenations. Nothing errors; the APK just still
+greps positive.
+
+`tools/force-java17.init.gradle` fixes it upstream of `strenc` with
+`-XDstringConcat=inline`, forcing pre-9 `StringBuilder` concat that emits `ldc`.
+Because it is a `-XD` internal flag, a JDK that drops it reverts concat to
+invokedynamic and the leak returns silently. `scripts/check-apk-obfuscation.sh`
+over the shipped APK is the only backstop — keep it wired into your APK checks.
+
+Two more things this cost, worth knowing before you touch it:
+
+- **It only covers the jars.** The plugin's own Kotlin ships as source and is
+  compiled by the consumer, so `strenc` never sees it. Those strings are handled
+  at source instead: renamed where "Youtube" was redundant, or wrapped in
+  `PipeObf.d(...)`, with the plaintext listed in `tools/strenc/kotlin-strings.md`
+  and `PipeObfTest` checking the round trip. See ENCRYPTED-STRINGS.md.
+- **The protobuf keep rule had to allow renaming.** `-keep` blocks obfuscation
+  as well as shrinking, so it was pinning `…services.youtube.protos.video.Xtags`
+  into the dex as a plaintext class name that no string encryption could reach.
+  It is now `-keep,allowobfuscation` + a `-keepclassmembers` for the fields
+  protobuf-lite actually reflects on.
+
 ---
 
 # Architecture
@@ -700,11 +828,19 @@ note any behavioural change in the header, as `PipeSabrBridge` does for its
 
 Sessions hold a segment cache and a WebView-minted token. They must be closed.
 
+A reopen of the same video URL (a quality switch) reuses the previous
+extraction for up to 20 minutes, bounded by the streaming URL's `expire`
+(`PipeSabrExtractionCache`). That is safe because `YoutubeSabrInfo` is
+immutable and each session keeps its own token copy; if a reused extraction
+fails to open, `PipeSabrManager.open` extracts once more. The key is the URL as
+the caller wrote it, so a caller that rewrites the URL between opens loses the
+reuse, not correctness.
+
 ## Conventions
 
 - Android-only. The web implementation is a stub that reports unavailability —
   extraction cannot run in a browser (CORS, and SABR needs a WebView for BotGuard).
-- `src/definitions.ts` is the source of truth for the API; run `npm run docgen`
+- `src/definitions.ts` is the source of truth for the API; run `bun run docgen`
   after changing it, which rewrites the README API section.
 - Prefer surfacing structured failure (`attempts`, `errorType`) over throwing.
   Callers need to distinguish "age-restricted" from "both engines are broken".
